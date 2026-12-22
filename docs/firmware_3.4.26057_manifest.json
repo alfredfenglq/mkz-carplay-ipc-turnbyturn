@@ -1,0 +1,74 @@
+{
+  "source": "NU5T-14G381-AE_1778770590000.TAR.GZ",
+  "extracted": {
+    "apps/VS_ClusterProxyServer": {
+      "size": 530600,
+      "cksum": 3130996800,
+      "sha256": "d7cb6015b0beecda2d5970e00c58223c89a997829eb10c8fe7c2d35597facc25",
+      "elf": true
+    },
+    "apps/MM_ProjectionService": {
+      "size": 610796,
+      "cksum": 1049643778,
+      "sha256": "3429725e4ca6632339326f4609a1b28feb3b210a6a18498c11691bb82abd0e6e",
+      "elf": true
+    },
+    "apps/MM_GalService": {
+      "size": 1395604,
+      "cksum": 1056739043,
+      "sha256": "8b8b1050657ee4bb66fef6600ca53304d0d7f0c2d2a416b413f42ca2752bf258",
+      "elf": true
+    },
+    "lib/dll/ipod-drvr-iap2.so": {
+      "size": 786984,
+      "cksum": 3132956948,
+      "sha256": "7885171787192550cd9b2dd830283666d7ae5040cb1eb493a23dad4ce37393ec",
+      "elf": true
+    },
+    "etc/mm/iap2_device_static.cfg": {
+      "size": 7713,
+      "cksum": 4097807116,
+      "sha256": "ae6175a151e4e3cd405a4ddc1d33e475fa00eda8e2196e10b325844905693c68",
+      "elf": false
+    },
+    "etc/system/config/ss_launch_config.cfg": {
+      "size": 24824,
+      "cksum": 3775941358,
+      "sha256": "f9c5788a36bba4981ac82152f38947f82a5c4e0325f8afc6815b459287e110df",
+      "elf": false
+    },
+    "Version.inf": {
+      "size": 98,
+      "cksum": 3573127783,
+      "sha256": "be43279db227b8969bb09858abe99fa207d169f465438b4b4db772e917ba2c62",
+      "elf": false
+    },
+    "apps/MM_DioCarLifeService": {
+      "size": 720680,
+      "cksum": 3475076785,
+      "sha256": "f7f7440be4e73d6ad6a21efe6acd65e10da8b82be3602726c0f8af2ba28d52cf",
+      "elf": true
+    },
+    "apps/MM_GalCarLifeService": {
+      "size": 597148,
+      "cksum": 4158648894,
+      "sha256": "20306975b5a4fe96530bf83f86a0239ea8ed8dad5cb49221de9cd2e825bb5b49",
+      "elf": true
+    },
+    "etc/mm/iap2.cfg": {
+      "size": 9617,
+      "cksum": 2689816045,
+      "sha256": "8efb7bb4a09264ce06d90b5d0ca8657dd29c9881af30a457a1e28a3e042330ad",
+      "elf": false
+    },
+    "scripts/startup_gf.sh": {
+      "size": 27837,
+      "cksum": 1990604664,
+      "sha256": "9164a5d106c3159d495fb24371f6ac56827881204fce463b69237cde9534cff8",
+      "elf": false
+    }
+  },
+  "missing_targets": [
+    "etc/version.inf"
+  ]
+}
