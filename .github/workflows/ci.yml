@@ -1,0 +1,33 @@
+name: Build & Test (SYNC 3.4 MKZ CN)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  host-tests:
+    name: Host Unit & Regression Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run host unit tests, 13,718-route simulation, and QNX6 extractor tests
+        run: sh tests/run.sh
+
+  qnx-cross-build:
+    name: Cross-Compile QNX 6.5 ARMv7 & Package RAM Test Stick
+    runs-on: ubuntu-24.04
+    needs: host-tests
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build QNX 6.5 binaries via Docker toolchain
+        run: sh src/build.sh
+      - name: Verify ELF contracts & build pure-RAM test stick ZIP
+        run: python3 tools/package_ram_test_usb.py
+      - name: Upload pure-RAM USB test stick artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mkz_ram_test_usb
+          path: dist/mkz_ram_test_usb.zip
