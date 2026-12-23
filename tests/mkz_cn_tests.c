@@ -1,11 +1,11 @@
 /* Host unit & end-to-end simulation tests for 2017 Lincoln MKZ (China 434E):
- *   - direct-gal (0x4007) and native (0x5002) transport packet layouts & offsets
+ *   - direct-gal (0x4007) and native (0x5002, exact 32B symbol slice + non-timeout retry)
  *   - 0x4005 projection arbitration modes (PROJ_AA, PROJ_CLEAR, PROJ_OFF) + live restore
- *   - UTF-8 codepoint-safe <=254-byte truncation & malformed byte scrubbing
- *   - Baidu Maps primary roundabout compensation, Chinese ManeuverDescription hints,
- *     AMap profile, and Apple Maps exact angle precedence
- *   - --dump-pps raw PPS delta/snapshot recorder
- *   - VS_ClusterProxyServer g_PasLogParams ELF32 .dynsym verifier (synthetic + real 3.4.26057) */
+ *   - UTF-8 codepoint-safe <=254-byte truncation, PPS ingestion safety & malformed byte scrubbing
+ *   - Auto-distinction between AMap (JunctionType=0 on CP28..30) and Baidu Maps (CP28..32),
+ *     Chinese ManeuverDescription hints, and Apple Maps exact angle precedence
+ *   - --dump-pps raw PPS delta/snapshot recorder & CLI aliases (--nav-profile / --nav-app)
+ *   - VS_ClusterProxyServer g_PasLogParams ELF32 .dynsym verifier + IEEE-754 64-bit builtins */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -97,6 +97,16 @@ static int mock_pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*fn
 #undef close
 #undef pthread_create
 
+#define __floatundidf rt_floatundidf
+#define __floatdidf   rt_floatdidf
+#define __fixunsdfdi  rt_fixunsdfdi
+#define __fixdfdi     rt_fixdfdi
+#include "../src/rt_builtins.c"
+#undef __floatundidf
+#undef __floatdidf
+#undef __fixunsdfdi
+#undef __fixdfdi
+
 typedef struct {
     char dst[48];
     char src[48];
@@ -109,15 +119,23 @@ typedef struct {
 #define MAX_CAP 256
 static captured_msg_t g_cap[MAX_CAP];
 static int g_ncap = 0;
+static int g_fail_next_cmd = 0;
 
 static void reset_cap(void) {
     memset(g_cap, 0, sizeof g_cap);
     g_ncap = 0;
+    g_fail_next_cmd = 0;
+    g_native_pause_until = 0;
+    g_native_timeouts = 0;
 }
 void *McOpenSender(const char *name) { return (void *)name; }
 int McClose(void *h) { (void)h; return 0; }
 int McSend(void *h, const char *src, unsigned int cmd, unsigned int len, const void *data) {
     assert(h != NULL && src != NULL && data != NULL);
+    if (g_fail_next_cmd && (int)cmd == g_fail_next_cmd) {
+        g_fail_next_cmd = 0;
+        return -5;
+    }
     assert(g_ncap < MAX_CAP);
     captured_msg_t *c = &g_cap[g_ncap++];
     snprintf(c->dst, sizeof c->dst, "%s", (const char *)h);
@@ -130,7 +148,6 @@ int McSend(void *h, const char *src, unsigned int cmd, unsigned int len, const v
     return 0;
 }
 
-/* Independent UTF-8 validator simulating VS_ClusterProxyServer::Convert_UTF8_to_UTF16 */
 static int is_strict_valid_utf8(const char *str) {
     const uint8_t *s = (const uint8_t *)str;
     while (*s) {
@@ -156,47 +173,49 @@ static int is_strict_valid_utf8(const char *str) {
 
 static void test_utf8_boundaries(void) {
     char src[400], dst[300];
-    /* 1. 85 three-byte Chinese chars = 255 bytes -> must cut at 84 chars (252 bytes <= 254) */
     src[0] = '\0';
-    for (int i = 0; i < 85; i++) strcat(src, "\xe4\xb8\xad"); /* 中 */
+    for (int i = 0; i < 85; i++) strcat(src, "\xe4\xb8\xad"); /* 85 * 3 = 255 bytes */
     assert(strlen(src) == 255);
     size_t n = utf8_clean_copy(dst, CLUSTER_UTF8_MAX, src);
     assert(n == 252 && strlen(dst) == 252 && is_strict_valid_utf8(dst));
 
-    /* 2. 1 ASCII + 85 Chinese chars = 256 bytes -> must cut at 1 + 84*3 = 253 bytes */
+    /* Verify PPS obj_set also protects 255-byte kv_t storage on overlong Chinese values */
+    char over300[400];
+    over300[0] = 'A'; over300[1] = '\0';
+    for (int i = 0; i < 95; i++) strcat(over300, "\xe8\xb7\xaf"); /* 1 + 285 = 286 bytes */
+    obj_t o = {0};
+    obj_set(&o, "AfterManeuverRoadName", over300);
+    const char *stored = obj_get(&o, "AfterManeuverRoadName");
+    assert(stored && is_strict_valid_utf8(stored) && strlen(stored) == 253);
+
     snprintf(src, sizeof src, "G");
-    for (int i = 0; i < 85; i++) strcat(src, "\xe8\xb7\xaf"); /* 路 */
+    for (int i = 0; i < 85; i++) strcat(src, "\xe8\xb7\xaf");
     n = utf8_clean_copy(dst, CLUSTER_UTF8_MAX, src);
     assert(n == 253 && is_strict_valid_utf8(dst));
 
-    /* 3. 2 ASCII + 85 Chinese chars = 257 bytes -> must cut at exact 254 bytes */
     snprintf(src, sizeof src, "G4");
     for (int i = 0; i < 85; i++) strcat(src, "\xe8\xb7\xaf");
     n = utf8_clean_copy(dst, CLUSTER_UTF8_MAX, src);
     assert(n == 254 && is_strict_valid_utf8(dst));
 
-    /* 4. iOS byte-clipped trailing half-character ("林肯" + 0xE4 0xB8 + NUL) -> cleanly dropped */
     const uint8_t half_tail[] = {0xe6,0x9e,0x97, 0xe8,0x82,0xaf, 0xe4,0xb8, 0x00};
     n = utf8_clean_copy(dst, CLUSTER_UTF8_MAX, (const char *)half_tail);
     assert(n == 6 && !strcmp(dst, "\xe6\x9e\x97\xe8\x82\xaf") && is_strict_valid_utf8(dst));
 
-    /* 5. Mid-string invalid byte (0xFF) and UTF-16 surrogate (ED A0 80) -> scrubbed to spaces */
     const uint8_t dirty[] = {0xe5,0x8c,0x97, 0xff, 0xed,0xa0,0x80, 0xe4,0xba,0xac, 0x00};
     n = utf8_clean_copy(dst, CLUSTER_UTF8_MAX, (const char *)dirty);
     assert(is_strict_valid_utf8(dst) && strstr(dst, "\xe5\x8c\x97") && strstr(dst, "\xe4\xba\xac"));
 
-    /* 6. 4-byte emoji ("🏠家") preserved when fitting, cleanly omitted on 4-byte boundary */
     const char *home = "\xf0\x9f\x8f\xa0\xe5\xae\xb6";
     n = utf8_clean_copy(dst, CLUSTER_UTF8_MAX, home);
     assert(n == 7 && !strcmp(dst, home) && is_strict_valid_utf8(dst));
-    n = utf8_clean_copy(dst, 5, home); /* 4-byte emoji fits, 3-byte 家 does not */
+    n = utf8_clean_copy(dst, 5, home);
     assert(n == 4 && is_strict_valid_utf8(dst));
-    n = utf8_clean_copy(dst, 3, home); /* 4-byte emoji does not fit */
+    n = utf8_clean_copy(dst, 3, home);
     assert(n == 0 && dst[0] == '\0');
 }
 
 static void test_transports_and_proj_modes(void) {
-    /* Prepare active CarPlay status in simulated MM_ProjectionService memory */
     memset(sim_ps_mem, 0, sizeof sim_ps_mem);
     sim_ps_mem[4] = 1; sim_ps_mem[5] = 1;
     uint64_t cp_sup = 0x2000ULL;
@@ -211,14 +230,11 @@ static void test_transports_and_proj_modes(void) {
 
     assert(send_status(1) == 0);
     assert(g_ncap == 2);
-    /* Msg 0: 0x4007 ActiveStatus=1 straight to VS_CLUSTER_PROXY as ProjectionManager */
     assert(!strcmp(g_cap[0].dst, "VS_CLUSTER_PROXY") && !strcmp(g_cap[0].src, "ProjectionManager"));
     assert(g_cap[0].cmd == 0x4007 && g_cap[0].len == 0x118 && g_cap[0].subid == 0x500B && g_cap[0].head[8] == 1);
-    /* Msg 1: 0x4005 PROJ_CLEAR -> 16 zero bytes */
     assert(g_cap[1].cmd == 0x4005 && g_cap[1].len == 16);
     for (int i = 0; i < 16; i++) assert(g_cap[1].head[i] == 0);
 
-    /* Road name + close-up symbol + dest + end */
     assert(send_road("\xe4\xb8\x96\xe7\xba\xaa\xe5\xa4\xa7\xe9\x81\x93") == 0);
     assert(g_cap[2].cmd == 0x4007 && g_cap[2].subid == 0x500A);
     assert(!strcmp((const char *)g_cap[2].head + 8, "\xe4\xb8\x96\xe7\xba\xaa\xe5\xa4\xa7\xe9\x81\x93"));
@@ -227,7 +243,7 @@ static void test_transports_and_proj_modes(void) {
     assert(send_symbol(&rt, 500, 1, 500.0, 0) == 0);
     assert(g_cap[3].cmd == 0x4007 && g_cap[3].subid == 0x5009 && g_cap[3].head[0x29] == 5);
     assert(send_symbol(&rt, 250, 1, 250.0, 0) == 0);
-    assert(g_cap[4].cmd == 0x4007 && g_cap[4].subid == 0x5009 && g_cap[4].head[0x29] == 4); /* close-up! */
+    assert(g_cap[4].cmd == 0x4007 && g_cap[4].subid == 0x5009 && g_cap[4].head[0x29] == 4);
 
     send_dest("\xe6\x9e\x97\xe8\x82\xaf\xe4\xb8\xad\xe5\xbf\x83", 1234, 567);
     uint32_t dm, sc;
@@ -236,11 +252,10 @@ static void test_transports_and_proj_modes(void) {
     assert(g_cap[5].cmd == 0x4007 && g_cap[5].subid == 0x5007 && dm == 1234 && sc == 567);
 
     assert(send_status(0) == 0);
-    /* 0x4007 ActiveStatus=0 followed by 0x4005 exact restore of sim_ps_mem */
     assert(g_cap[6].cmd == 0x4007 && g_cap[6].subid == 0x500B && g_cap[6].head[8] == 0);
     assert(g_cap[7].cmd == 0x4005 && !memcmp(g_cap[7].head, sim_ps_mem, 16) && !g_proj_aa);
 
-    /* B. TRANSPORT_NATIVE + PROJ_OFF */
+    /* B. TRANSPORT_NATIVE + PROJ_OFF (exact 32B symbol slice + non-timeout immediate retry) */
     g_transport = TRANSPORT_NATIVE;
     g_proj_mode = PROJ_OFF;
     int reads_before = sim_ps_reads;
@@ -251,51 +266,68 @@ static void test_transports_and_proj_modes(void) {
     assert(send_symbol(&rt, 300, 1, 300.0, 0) == 0);
     send_dist_to_dest(180, 2500);
     send_dest("\xe5\x8c\x97\xe4\xba\xac\xe5\x8d\x97\xe7\xab\x99", 5000, 600);
-    send_route_ended_native(); /* no-op under TRANSPORT_NATIVE to avoid duplicate 0x500B(0) */
+    /* Transient non-timeout error must not pause native primary transport for 60 s */
+    g_fail_next_cmd = 0x5002;
+    assert(send_road("\xe9\x87\x8d\xe8\xaf\x95") == -1 && g_native_pause_until == 0);
+    assert(send_road("\xe9\x87\x8d\xe8\xaf\x95") == 0);
+    send_route_ended_native();
     assert(send_status(0) == 0);
 
-    assert(sim_ps_reads == reads_before); /* PROJ_OFF never touches /proc/<pid>/as */
-    assert(g_ncap == 6);
+    assert(sim_ps_reads == reads_before);
+    assert(g_ncap == 7);
     for (int i = 0; i < g_ncap; i++) {
         assert(!strcmp(g_cap[i].dst, "VS_CLUSTER_PROXY") && !strcmp(g_cap[i].src, "CPNAV"));
         assert(g_cap[i].cmd == 0x5002 && g_cap[i].len == 0x1a88);
     }
     assert(g_cap[0].subid == 0x500B && g_cap[0].head[8] == 1);
     assert(g_cap[1].subid == 0x500A && !strcmp((const char *)g_cap[1].head + 8, "\xe9\x95\xbf\xe5\xae\x89\xe8\xa1\x97"));
+    /* Verify 0x5009 strictly zeroes +0x28..+0x2b GAL unit tail bytes */
     assert(g_cap[2].subid == 0x5009 && get32(g_cap[2].head + 0x18) == 2 && g_cap[2].head[0x15] == 0xC0);
+    assert(g_cap[2].head[0x28] == 0 && g_cap[2].head[0x29] == 0 && g_cap[2].head[0x2a] == 0);
     assert(g_cap[3].subid == 0x500F && get32(g_cap[3].head + 8) == 180);
     assert(g_cap[4].subid == 0x5007 && !strcmp((const char *)g_cap[4].head + 8, "\xe5\x8c\x97\xe4\xba\xac\xe5\x8d\x97\xe7\xab\x99"));
-    assert(g_cap[5].subid == 0x500B && g_cap[5].head[8] == 0);
+    assert(g_cap[5].subid == 0x500A && !strcmp((const char *)g_cap[5].head + 8, "\xe9\x87\x8d\xe8\xaf\x95"));
+    assert(g_cap[6].subid == 0x500B && g_cap[6].head[8] == 0);
 }
 
-static void test_baidu_amap_apple_roundabouts(void) {
-    /* 1. NAV_PROFILE_AUTO (Baidu-primary) & NAV_PROFILE_BAIDU in China RHT (lht=0), no exit angle */
-    nav_profile_t modes[2] = {NAV_PROFILE_AUTO, NAV_PROFILE_BAIDU};
-    for (int k = 0; k < 2; k++) {
-        g_nav_profile = modes[k];
-        assert(map_maneuver_ex(28, 0, 0, 0, NULL).dir == 0xC0); /* Baidu Ring_Right* -> +90 */
-        assert(map_maneuver_ex(29, 0, 0, 0, NULL).dir == 0x00); /* Baidu Forward     -> 0   */
-        assert(map_maneuver_ex(30, 0, 0, 0, NULL).dir == 0x20); /* Baidu Fwd-Left    -> -45 */
-        assert(map_maneuver_ex(31, 0, 0, 0, NULL).dir == 0x40); /* Baidu Left        -> -90 */
-        assert(map_maneuver_ex(32, 0, 0, 0, NULL).dir == 0x60); /* Baidu Back-Left   -> -135*/
-        /* Real received angle (Apple Maps / Google Maps) ALWAYS overrides Baidu defaults */
-        assert(map_maneuver_ex(28, 0, -90, 1, NULL).dir == 0x40);
-        /* Chinese ManeuverDescription directional hint overrides when angle is omitted */
-        assert(map_maneuver_ex(29, 0, 0, 0, "\xe6\xb2\xbf\xe7\x8e\xaf\xe5\xb2\x9b\xe5\xb7\xa6\xe8\xbd\xac").dir == 0x40); /* 沿环岛左转 */
-        assert(map_maneuver_ex(29, 0, 0, 0, "\xe7\x8e\xaf\xe5\xb2\x9b\xe5\x8f\xb3\xe5\x90\x8e\xe6\x96\xb9").dir == 0xA0); /* 环岛右后方 (+135) */
-        assert(map_maneuver_ex(29, 0, 0, 0, "\xe7\x8e\xaf\xe5\xb2\x9b\xe6\x8e\x89\xe5\xa4\xb4").dir == 0x60);             /* 环岛掉头 (180 RHT) */
-    }
+static void test_amap_baidu_apple_roundabouts(void) {
+    /* 1. NAV_PROFILE_AUTO automatically distinguishes AMap vs Baidu via JunctionType! */
+    g_nav_profile = NAV_PROFILE_AUTO;
 
-    /* 2. NAV_PROFILE_AMAP in China RHT (lht=0), no exit angle */
+    /* AMap signature: explicit JunctionType=0 on CP28/29/30 -> left / exit / right */
+    assert(map_maneuver_full(28, 0, 0, 0, 0, 1, NULL).dir == 0x40); /* AMap CP28 = left (-90) */
+    assert(map_maneuver_full(29, 0, 0, 0, 0, 1, NULL).dir == 0x20); /* AMap CP29 = departure  */
+    assert(map_maneuver_full(30, 0, 0, 0, 0, 1, NULL).dir == 0xC0); /* AMap CP30 = right (+90)*/
+
+    /* Baidu signature: JunctionType=1 or omitted JunctionType -> CP28..32 (+90/0/-45/-90/-135) */
+    assert(map_maneuver_full(28, 0, 0, 0, 1, 1, NULL).dir == 0xC0);
+    assert(map_maneuver_full(29, 0, 0, 0, 1, 1, NULL).dir == 0x00);
+    assert(map_maneuver_full(30, 0, 0, 0, 1, 1, NULL).dir == 0x20);
+    assert(map_maneuver_full(31, 0, 0, 0, 1, 1, NULL).dir == 0x40);
+    assert(map_maneuver_full(32, 0, 0, 0, 1, 1, NULL).dir == 0x60);
+    /* CP31/32 even with JunctionType=0 still resolve to Baidu (AMap never emits CP31/32) */
+    assert(map_maneuver_full(31, 0, 0, 0, 0, 1, NULL).dir == 0x40);
+    assert(map_maneuver_full(32, 0, 0, 0, 0, 1, NULL).dir == 0x60);
+    /* Omitted JunctionType in AUTO falls back to Baidu */
+    assert(map_maneuver_ex(28, 0, 0, 0, NULL).dir == 0xC0);
+
+    /* Chinese ManeuverDescription directional hint overrides when angle is omitted */
+    assert(map_maneuver_full(29, 0, 0, 0, 1, 1, "\xe6\xb2\xbf\xe7\x8e\xaf\xe5\xb2\x9b\xe5\xb7\xa6\xe8\xbd\xac").dir == 0x40);
+    assert(map_maneuver_full(29, 0, 0, 0, 1, 1, "\xe7\x8e\xaf\xe5\xb2\x9b\xe5\x8f\xb3\xe5\x90\x8e\xe6\x96\xb9").dir == 0xA0);
+    assert(map_maneuver_full(29, 0, 0, 0, 0, 1, "\xe7\x8e\xaf\xe5\xb2\x9b\xe6\x8e\x89\xe5\xa4\xb4").dir == 0x60);
+
+    /* Real received angle (Apple Maps / Google Maps) ALWAYS wins */
+    assert(map_maneuver_full(28, 0, 90, 1, 0, 1, NULL).dir == 0xC0);
+    assert(map_maneuver_full(28, 0, -90, 1, 1, 1, NULL).dir == 0x40);
+
+    /* 2. Explicit NAV_PROFILE_BAIDU & NAV_PROFILE_AMAP overrides */
+    g_nav_profile = NAV_PROFILE_BAIDU;
+    assert(map_maneuver_full(28, 0, 0, 0, 0, 1, NULL).dir == 0xC0);
     g_nav_profile = NAV_PROFILE_AMAP;
-    assert(map_maneuver_ex(28, 0, 0, 0, NULL).dir == 0x40); /* AMap left (-90) */
-    assert(map_maneuver_ex(29, 0, 0, 0, NULL).dir == 0x20); /* AMap generic departure */
-    assert(map_maneuver_ex(30, 0, 0, 0, NULL).dir == 0xC0); /* AMap right (+90) */
-    assert(map_maneuver_ex(28, 0, 90, 1, NULL).dir == 0xC0); /* Real angle still wins */
+    assert(map_maneuver_full(28, 0, 0, 0, 1, 1, NULL).dir == 0x40);
+    assert(map_maneuver_full(30, 0, 0, 0, 1, 1, NULL).dir == 0xC0);
 }
 
-/* End-to-end live simulation of a Baidu Maps CarPlay trip with >70B Chinese street names
- * (verifying maxamrn>64 buffer pipeline), omitted DrivingSide (RHT=0), CP31 roundabout, and --dump-pps */
 static const char *LONG_CN_ROAD =
     "\xe4\xba\xac\xe6\xb8\xaf\xe6\xbe\xb3\xe9\xab\x98\xe9\x80\x9f\xe4\xb8\xbb\xe7\xba\xbf / "
     "\xe7\xbb\x95\xe5\x9f\x8e\xe9\xab\x98\xe9\x80\x9f\xe6\x9e\xa2\xe7\xba\xbd\xe4\xba\x92\xe9\x80\x9a\xe7\xab\x8b\xe4\xba\xa4\xe7\xbb\xbc\xe5\x90\x88\xe5\x87\xba\xe5\x8f\xa3"
@@ -303,12 +335,12 @@ static const char *LONG_CN_ROAD =
     "\xe6\xb7\xb1\xe5\x9c\xb3\xe3\x80\x81\xe7\x8f\xa0\xe6\xb5\xb7\xe3\x80\x81\xe6\xb8\xaf\xe7\x8f\xa0\xe6\xbe\xb3\xe5\xa4\xa7\xe6\xa1\xa5\xe5\x8f\x8a"
     "\xe8\x99\xb9\xe6\xa1\xa5\xe5\x9b\xbd\xe9\x99\x85\xe6\x9e\xa2\xe7\xba\xbd\xe8\xbe\x85\xe8\xb7\xaf\xe6\x96\xb9\xe5\x90\x91\xef\xbc\x89";
 
-static void baidu_trip_feed(int poll) {
+static void dual_app_trip_feed(int poll) {
     if (poll == 0) {
-        /* Baidu omits DrivingSide and JunctionElementExitAngle */
+        /* Turn 0: AMap CP28 + JunctionType=0 -> must automatically render Left (0x40)! */
         char man0[512];
         snprintf(man0, sizeof man0,
-                 "@guidance_maneuver\nIndex:n:0\nManeuverType:n:31\nJunctionType:n:0\n"
+                 "@guidance_maneuver\nIndex:n:0\nManeuverType:n:28\nJunctionType:n:0\n"
                  "AfterManeuverRoadName::%s\nManeuverDescription::\xe8\xbf\x9b\xe5\x85\xa5\xe7\x8e\xaf\xe5\xb2\x9b\n",
                  LONG_CN_ROAD);
         dump_pps_raw("guidance_maneuver", man0);
@@ -329,7 +361,7 @@ static void baidu_trip_feed(int poll) {
     }
 }
 
-static void test_baidu_live_and_pps_dump(const char *dump_file) {
+static void test_live_and_pps_dump(const char *dump_file) {
     assert(strlen(LONG_CN_ROAD) > 165 && strlen(LONG_CN_ROAD) <= CLUSTER_UTF8_MAX);
     unsetenv("CPNAV_PS_PID");
     g_transport = TRANSPORT_DIRECT_GAL;
@@ -343,7 +375,7 @@ static void test_baidu_live_and_pps_dump(const char *dump_file) {
     memset(g_man, 0, sizeof g_man);
     g_serial = g_route_reset = g_zero_serial = 0;
     sim_ms = 0; sim_poll = 0;
-    sim_feed = baidu_trip_feed;
+    sim_feed = dual_app_trip_feed;
     reset_cap();
 
     run_live(2);
@@ -362,14 +394,13 @@ static void test_baidu_live_and_pps_dump(const char *dump_file) {
     }
     assert(saw_road && saw_rb_left && saw_dest);
 
-    /* Verify raw PPS dump file captured both guidance and guidance_maneuver frames */
     FILE *f = fopen(dump_file, "rb");
     assert(f != NULL);
     char dump_txt[4096];
     size_t nr = fread(dump_txt, 1, sizeof dump_txt - 1, f);
     fclose(f);
     dump_txt[nr] = '\0';
-    assert(strstr(dump_txt, "guidance_maneuver") && strstr(dump_txt, "ManeuverType:n:31"));
+    assert(strstr(dump_txt, "guidance_maneuver") && strstr(dump_txt, "ManeuverType:n:28"));
     assert(strstr(dump_txt, "guidance") && strstr(dump_txt, LONG_CN_ROAD));
 }
 
@@ -422,30 +453,58 @@ static void test_cli_defaults_and_flags(void) {
     unsetenv("CPNAV_TRANSPORT");
     unsetenv("CPNAV_PROJ_MODE");
     unsetenv("CPNAV_NAV_PROFILE");
+    unsetenv("CPNAV_NAV_APP");
     char *def_argv[] = {"cpnav", "-"};
     assert(cpnav_main(2, def_argv) == 0);
     assert(g_transport == TRANSPORT_DIRECT_GAL);
     assert(g_proj_mode == PROJ_AA);
     assert(g_nav_profile == NAV_PROFILE_AUTO);
 
-    char *opt_argv[] = {"cpnav", "-", "--transport", "native", "--proj-mode", "clear", "--nav-profile", "baidu"};
+    char *opt_argv[] = {"cpnav", "-", "--transport", "stock-gal", "--proj-mode", "clear", "--nav-app", "amap"};
     assert(cpnav_main(8, opt_argv) == 0);
-    assert(g_transport == TRANSPORT_NATIVE);
+    assert(g_transport == TRANSPORT_GAL);
     assert(g_proj_mode == PROJ_CLEAR);
-    assert(g_nav_profile == NAV_PROFILE_BAIDU);
+    assert(g_nav_profile == NAV_PROFILE_AMAP);
 
     char *bad_argv[] = {"cpnav", "-", "--transport", "invalid"};
     assert(cpnav_main(4, bad_argv) == 2);
+}
+
+static void test_rt_builtins(void) {
+    const uint64_t uvals[] = {
+        0ULL, 1ULL, 42ULL, 400ULL, 1000ULL, 0xFFFFFFFFULL,
+        (1ULL << 52), (1ULL << 53) - 1, (1ULL << 53), (1ULL << 53) + 2,
+        (1ULL << 53) + 3, (1ULL << 60) + 12345ULL, (1ULL << 63), UINT64_MAX
+    };
+    for (size_t i = 0; i < sizeof uvals / sizeof uvals[0]; i++) {
+        double expected = (double)uvals[i];
+        double got = rt_floatundidf(uvals[i]);
+        assert(memcmp(&expected, &got, sizeof(double)) == 0);
+    }
+    const int64_t svals[] = { 0LL, 1LL, -1LL, -400LL, 123456789012345LL, -123456789012345LL, INT64_MAX };
+    for (size_t i = 0; i < sizeof svals / sizeof svals[0]; i++) {
+        double expected = (double)svals[i];
+        double got = rt_floatdidf(svals[i]);
+        assert(memcmp(&expected, &got, sizeof(double)) == 0);
+    }
+    const double dvals[] = { 0.0, 0.9, 1.0, 399.99, 400.0, 1000.5, 4294967296.0, 9007199254740991.0, 1e18 };
+    for (size_t i = 0; i < sizeof dvals / sizeof dvals[0]; i++) {
+        assert(rt_fixunsdfdi(dvals[i]) == (uint64_t)dvals[i]);
+        assert(rt_fixdfdi(dvals[i]) == (int64_t)dvals[i]);
+        assert(rt_fixdfdi(-dvals[i]) == (int64_t)(-dvals[i]));
+    }
+    assert(rt_fixunsdfdi(-5.0) == 0ULL);
 }
 
 int main(int argc, char **argv) {
     assert(argc >= 2);
     test_utf8_boundaries();
     test_transports_and_proj_modes();
-    test_baidu_amap_apple_roundabouts();
-    test_baidu_live_and_pps_dump(argv[1]);
+    test_amap_baidu_apple_roundabouts();
+    test_live_and_pps_dump(argv[1]);
     test_vcps_elf_verifier(argc >= 3 ? argv[2] : NULL);
     test_cli_defaults_and_flags();
-    puts("MKZ China 434E (Baidu primary, UTF-8, dual-channel, ELF safety) tests OK");
+    test_rt_builtins();
+    puts("MKZ China 434E (AMap+Baidu auto, UTF-8, dual-channel, ELF safety, builtins) tests OK");
     return 0;
 }

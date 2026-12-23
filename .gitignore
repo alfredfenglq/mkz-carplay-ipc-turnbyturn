@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+src/stub/out/
+src/*.o
+src/cpnav
+tools/logmask
+dist/
+firmware/
