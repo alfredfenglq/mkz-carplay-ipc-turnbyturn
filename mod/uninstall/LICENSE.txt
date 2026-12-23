@@ -1,0 +1,46 @@
+MIT License
+
+Copyright (c) 2026 EliAnt
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute copies of the Software,
+and to permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+CarPlay Cluster Directions - End-User License Agreement (EULA)
+
+This software (the source code, scripts, installer and uninstaller, and the installer screen artwork)
+is distributed under the MIT License above and is free for personal use. Redistribution and
+modification are permitted provided that the following conditions are met:
+
+1. Attribution: You must give appropriate credit to EliAnt, provide a link to this license, and
+   indicate if changes were made. You may do so in any reasonable manner, but not in any way that
+   suggests the licensor endorses you or your use.
+
+2. Source: You must include a copy of this license file with any distribution or redistribution of
+   the software.
+
+3. No Warranty: The software is provided "as is", without warranty of any kind, express or implied,
+   including but not limited to the warranties of merchantability, fitness for a particular purpose
+   and noninfringement. In no event shall the authors or copyright holders be liable for any claim,
+   damages or other liability, whether in an action of contract, tort or otherwise, arising from,
+   out of or in connection with the software or the use or other dealings in the software.
+   Installing it on a vehicle is entirely at your own risk.
+
+4. No Selling: You may not sell copies of this software, modified or not, nor may you use it as part
+   of any commercial product or service without the prior written consent of the author (EliAnt,
+   https://github.com/eliant-code).

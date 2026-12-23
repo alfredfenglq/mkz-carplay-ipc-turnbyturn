@@ -21,7 +21,7 @@ for remaining in exact coarse none; do
     COVERAGE_REMAINING=$remaining "$tmp/coverage" -q
 done
 
-# MKZ China 434E tests (dual transport, 0x4005 clear/aa/off, UTF-8, Baidu/AMap, real 3.4.26057 VCPS ELF)
+# MKZ China 434E tests (dual transport, 0x4005 clear/aa/off, UTF-8, AMap+Baidu auto, VCPS ELF, builtins)
 $cc $flags -Wno-unused-function tests/mkz_cn_tests.c -o "$tmp/mkz_cn_tests"
 vcps_bin=""
 if [ -f firmware/sync3_mkz_bundle.zip ]; then
@@ -38,10 +38,17 @@ if [ -f tests/test_extract_sync3_apps.py ]; then
     PYTHONPATH=tools python3 -m unittest discover -s tests -p "test_*.py"
 fi
 
-sh -n tools/status-check/SyncMyMod/autoinstall.sh
-if [ -f mod/mkz-ram-test/SyncMyMod/autoinstall.sh ]; then
-    sh -n mod/mkz-ram-test/SyncMyMod/autoinstall.sh
-fi
+for shfile in \
+    src/build.sh \
+    src/build_qnx_clang.sh \
+    mod/mkz-ram-test/SyncMyMod/autoinstall.sh \
+    mod/install/SyncMyMod/autoinstall.sh \
+    mod/install/SyncMyMod/files/shell/carplay_cluster.sh \
+    mod/uninstall/SyncMyMod/autoinstall.sh \
+    tools/status-check/SyncMyMod/autoinstall.sh; do
+    sh -n "$shfile"
+done
+
 if [ "$#" -gt 0 ]; then
     # JaNeinHub's issue #2 attachment, unpacked outside the tree.
     $cc $flags -Isrc "$1/patch/test_rb.c" -o "$tmp/test_rb"

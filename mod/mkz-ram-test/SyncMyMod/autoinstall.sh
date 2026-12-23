@@ -30,7 +30,6 @@ LOG="$OUT/run.log"
 log()   { echo "[$(date +%H:%M:%S)] $1" >> "$LOG" 2>/dev/null; }
 popup() { log "POPUP: $1"; echo "$1" > "$POPUP"; utserviceutility popup "$POPUP" >/dev/null 2>&1; }
 size()  { ls -l "$1" 2>/dev/null | awk '{print $5}'; }
-# Run command with watchdog timeout ($1 seconds)
 wd() {
   T=$1; shift
   "$@" &
@@ -43,7 +42,36 @@ wd() {
   return "$WRC"
 }
 
-# Defaults (Baidu Maps primary, direct-gal 0x4007, 0x4005 aa arbitration)
+MASKON=0
+CPID=""
+SLOGPID=""
+SYNCPID=""
+CLEANED=0
+cleanup() {
+  [ "$CLEANED" = "1" ] && return
+  CLEANED=1
+  touch /tmp/mkz_rec_stop
+  [ -n "$SYNCPID" ] && kill "$SYNCPID" 2>/dev/null
+  if [ "$MASKON" = "1" ] && [ -n "$CPID" ] && [ -x /tmp/logmask ]; then
+    /tmp/logmask "$CPID" restore /tmp/logmask.save >> "$LOG" 2>&1
+    MASKON=0
+    log "logmask restored"
+  fi
+  [ -f /tmp/mkz_cpnav_live.log ] && cp -f /tmp/mkz_cpnav_live.log "$OUT/cpnav_live.log" 2>/dev/null
+  [ -f /tmp/mkz_pps_raw.log ] && cp -f /tmp/mkz_pps_raw.log "$OUT/pps_raw.log" 2>/dev/null
+  [ -n "$SLOGPID" ] && kill "$SLOGPID" 2>/dev/null
+  sloginfo > "$OUT/slog_end.txt" 2>&1
+  ls -l /pps/services/multimedia/ipod-cp/ > "$OUT/ipodcp_listing.txt" 2>&1
+  cat /pps/services/multimedia/ipod-cp/guidance > "$OUT/pps_guidance_last.txt" 2>&1
+  cat /pps/services/multimedia/ipod-cp/guidance_maneuver > "$OUT/pps_maneuver_last.txt" 2>&1
+  pidin ar > "$OUT/procs_end.txt" 2>&1
+  rm -f /tmp/cpnav /tmp/logmask /tmp/logmask.save /tmp/mkz_rec_stop \
+        /tmp/mkz_cpnav_live.log /tmp/mkz_pps_raw.log "$POPUP"
+  sync; sync
+}
+trap cleanup EXIT INT TERM
+
+# Defaults (auto AMap + Baidu + Apple, direct-gal 0x4007, 0x4005 aa arbitration)
 TRANSPORT="direct-gal"
 PROJ_MODE="aa"
 NAV_PROFILE="auto"
@@ -75,7 +103,13 @@ pidin ar > "$OUT/procs_start.txt" 2>&1
 
 if [ ! -f "$FILES_DIR/cpnav" ]; then
   popup "[MKZ Test 错误] U盘缺少 files/cpnav 程序，请重新解压完整测试包。"
-  sync; exit 0
+  exit 0
+fi
+
+if pidin ar 2>/dev/null | awk '/apps\/carplay_cluster\/cpnav/ && !/awk/ {f=1} END {exit !f}'; then
+  log "installed cpnav already running; refusing duplicate instance"
+  popup "[MKZ Test 提示] 检测到正式版 cpnav 正在运行，请先暂停或卸载正式版后再运行纯内存测试棒。"
+  exit 0
 fi
 
 # Stop any previous /tmp/cpnav left running in this ignition cycle
@@ -128,8 +162,6 @@ RC=$?
 log "cpnav startup self-check exit=$RC"
 if [ "$RC" -ne 0 ]; then
   sloginfo > "$OUT/sloginfo_error.txt" 2>&1
-  rm -f /tmp/cpnav
-  sync
   popup "[MKZ Test 停止] cpnav 启动自检失败 (exit=$RC)，请拔下 U 盘并回传 SyncMyMod/record_$N 目录。"
   exit 0
 fi
@@ -149,7 +181,6 @@ else
 fi
 
 # 4. Enable VS_ClusterProxyServer verbose logging in RAM (verified dynamically via ELF .dynsym)
-MASKON=0
 CPID=$(pidin ar 2>/dev/null | awk '/VS_ClusterProxyServer/ && !/awk/ {print $1; exit}')
 log "VS_ClusterProxyServer pid=${CPID:-not found}"
 if [ -n "$CPID" ] && [ -f "$FILES_DIR/logmask" ]; then
@@ -166,7 +197,7 @@ if [ "$RUN_DUAL_DEMO" = "1" ]; then
   popup "[MKZ 测试 1/3] 驻车演示 A (${DEMO_SECS}秒, 勿插手机): 直连 0x4007 (direct-gal) 通道。请观察仪表: 右转(人民中路/近景放大) -> 环岛左转(长安街) -> 到达(林肯中心)。"
   sleep 4
   wd "$DEMO_WD" /tmp/cpnav "$OUT/cpnav_demo_direct_gal.log" \
-    --transport direct-gal --proj-mode aa --nav-profile baidu --demo "$DEMO_SECS" >> "$LOG" 2>&1
+    --transport direct-gal --proj-mode off --nav-profile auto --demo "$DEMO_SECS" >> "$LOG" 2>&1
   log "demo A (direct-gal) exit=$?"
   sync
   sleep 3
@@ -174,41 +205,33 @@ if [ "$RUN_DUAL_DEMO" = "1" ]; then
   popup "[MKZ 测试 2/3] 驻车演示 B (${DEMO_SECS}秒, 勿插手机): 纯原厂导航 0x5002 (native) 通道对照。请观察仪表箭头、中文路名与到达画面表现。"
   sleep 4
   wd "$DEMO_WD" /tmp/cpnav "$OUT/cpnav_demo_native.log" \
-    --transport native --proj-mode clear --nav-profile baidu --demo "$DEMO_SECS" >> "$LOG" 2>&1
+    --transport native --proj-mode off --nav-profile auto --demo "$DEMO_SECS" >> "$LOG" 2>&1
   log "demo B (native) exit=$?"
   sync
   sleep 3
 fi
 
-# 6. Live CarPlay Baidu Maps / AMap session + raw PPS frame recording
+# 6. Live CarPlay AMap / Baidu Maps session + RAM-buffered periodic USB sync
 LIVE_WD=$((RUN_SECS + 45))
 MINS=$((RUN_SECS / 60))
-# Refresh MM_ProjectionService PID in case it restarted
 CPNAV_PS_PID=$(pidin ar 2>/dev/null | awk '/MM_ProjectionService/ && !/awk/ {print $1; exit}')
 export CPNAV_PS_PID
 
-popup "[MKZ 测试 3/3] 实车 CarPlay 联调 (${MINS}分钟, ${TRANSPORT}+${PROJ_MODE}, 百度地图优先): 请现在插入 iPhone 连接 CarPlay，打开百度地图(或高德)发起导航，期间请勿拔出 U 盘！"
-wd "$LIVE_WD" /tmp/cpnav "$OUT/cpnav_live.log" \
+rm -f /tmp/mkz_cpnav_live.log /tmp/mkz_pps_raw.log
+( while [ ! -f /tmp/mkz_rec_stop ]; do
+    sleep 15
+    [ -f /tmp/mkz_cpnav_live.log ] && cp -f /tmp/mkz_cpnav_live.log "$OUT/cpnav_live.log" 2>/dev/null
+    [ -f /tmp/mkz_pps_raw.log ] && cp -f /tmp/mkz_pps_raw.log "$OUT/pps_raw.log" 2>/dev/null
+    sync
+  done ) &
+SYNCPID=$!
+
+popup "[MKZ 测试 3/3] 实车 CarPlay 联调 (${MINS}分钟, ${TRANSPORT}+${PROJ_MODE}, 高德+百度自动识别): 请现在将 iPhone 插入另一 USB 口连接 CarPlay 发起导航，期间请勿拔出 U 盘！"
+wd "$LIVE_WD" /tmp/cpnav /tmp/mkz_cpnav_live.log \
   --transport "$TRANSPORT" --proj-mode "$PROJ_MODE" --nav-profile "$NAV_PROFILE" \
-  --dump-pps "$OUT/pps_raw.log" --run "$RUN_SECS" >> "$LOG" 2>&1
+  --dump-pps /tmp/mkz_pps_raw.log --run "$RUN_SECS" >> "$LOG" 2>&1
 log "live run exit=$?"
 
-# 7. Restore RAM logmask, collect final diagnostics, clean up /tmp
-if [ "$MASKON" = "1" ] && [ -n "$CPID" ] && [ -x /tmp/logmask ]; then
-  /tmp/logmask "$CPID" restore /tmp/logmask.save >> "$LOG" 2>&1
-  log "logmask restored"
-fi
-
-touch /tmp/mkz_rec_stop
-sleep 1
-kill "$SLOGPID" 2>/dev/null
-sloginfo > "$OUT/slog_end.txt" 2>&1
-cat /pps/services/multimedia/ipod-cp/guidance > "$OUT/pps_guidance_last.txt" 2>&1
-cat /pps/services/multimedia/ipod-cp/guidance_maneuver > "$OUT/pps_maneuver_last.txt" 2>&1
-pidin ar > "$OUT/procs_end.txt" 2>&1
-
-rm -f /tmp/cpnav /tmp/logmask /tmp/logmask.save /tmp/mkz_rec_stop "$POPUP"
-sync; sync
-
-popup "[MKZ 纯内存测试完成] 日志与百度/高德 PPS 样本已保存至 U 盘 SyncMyMod/record_${N}。现在可拔下 U 盘（熄火重启即 100% 恢复原厂状态）。"
+cleanup
+popup "[MKZ 纯内存测试完成] 日志与高德/百度 PPS 样本已保存至 U 盘 SyncMyMod/record_${N}。现在可拔下 U 盘（熄火重启即 100% 恢复原厂状态）。"
 exit 0

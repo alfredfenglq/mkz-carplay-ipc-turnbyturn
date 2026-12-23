@@ -1,12 +1,17 @@
 #!/bin/sh
 # Builds the bridge (cpnav) and logmask for SYNC 3 (QNX 6.5, ARMv7 softfp).
-# Uses arm-fmods-nto-qnx6.5.0eabi-gcc on PATH if present, or automatically
-# runs inside the tracedgod/arm-fmods-nto-qnx6.5.0-eabi:gcc-11.2.0 container.
+# Supports:
+#   1. arm-fmods-nto-qnx6.5.0eabi-gcc on PATH;
+#   2. clang + ld.lld via src/build_qnx_clang.sh when QNX_TARGET is set;
+#   3. Docker image tracedgod/arm-fmods-nto-qnx6.5.0-eabi:gcc-11.2.0 (used in GitHub Actions CI).
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 
 if ! command -v arm-fmods-nto-qnx6.5.0eabi-gcc >/dev/null 2>&1; then
+    if [ -n "${QNX_TARGET:-}" ] && [ -d "${QNX_TARGET}/usr/include" ]; then
+        exec sh "$SCRIPT_DIR/build_qnx_clang.sh"
+    fi
     if command -v docker >/dev/null 2>&1; then
         IMAGE=${QNX_DOCKER_IMAGE:-tracedgod/arm-fmods-nto-qnx6.5.0-eabi:gcc-11.2.0}
         echo "arm-fmods-nto-qnx6.5.0eabi-gcc not on host PATH; building via Docker ($IMAGE)..."
@@ -14,7 +19,7 @@ if ! command -v arm-fmods-nto-qnx6.5.0eabi-gcc >/dev/null 2>&1; then
             -v "$REPO_ROOT:/work" -w /work \
             "$IMAGE" sh src/build.sh
     fi
-    echo "error: arm-fmods-nto-qnx6.5.0eabi-gcc not found and docker unavailable" >&2
+    echo "error: arm-fmods-nto-qnx6.5.0eabi-gcc not found, QNX_TARGET unset, and docker unavailable" >&2
     exit 1
 fi
 
